@@ -157,10 +157,13 @@ class BaseWidget(QWidget):
             if isinstance(image_selector, QComboBox):
                 selected_layer_name = image_selector.currentText()
                 if selected_layer_name in self.viewer.layers:
+                    layer = self.viewer.layers[selected_layer_name]
                     if return_metadata:
-                        return self.viewer.layers[selected_layer_name].metadata
-                    else:
-                        return self.viewer.layers[selected_layer_name].data
+                        return layer.metadata
+                    # Lazy (dask / zarr) data is loaded into memory; multiscale data uses the full resolution.
+                    if isinstance(layer, (napari.layers.Image, napari.layers.Labels)):
+                        return np.asarray(layer.data[0] if layer.multiscale else layer.data)
+                    return layer.data
         return None  # Return None if layer not found
 
     def _add_string_param(self, name, value, title=None, placeholder=None, layout=None, tooltip=None):

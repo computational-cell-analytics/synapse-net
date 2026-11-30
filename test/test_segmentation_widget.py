@@ -265,6 +265,8 @@ class TestSegmentationWidget(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["foreground_threshold"], 0.75)
         self.assertEqual(run.call_args.kwargs["model_type"], "active_zone")
         self.assertIs(run.call_args.kwargs["model"], model)
+        # The layer is named after the structure, not after the model.
+        self.assertEqual(self.viewer.added_labels[-1][1]["name"], "active zone")
 
     def test_run_segmentation_shows_busy_state(self):
         self._select_model("active_zone")
@@ -431,6 +433,37 @@ class TestSelectedPostprocessingParameters(unittest.TestCase):
         self.assertIs(result, expected)
         self.assertEqual(run.call_args.kwargs["foreground_threshold"], 0.75)
         self.assertEqual(run.call_args.kwargs["erode_voxels"], 4)
+
+
+class TestLayerSelectorData(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _get_data(self, layer):
+        from types import SimpleNamespace
+        from qtpy.QtWidgets import QHBoxLayout, QLabel, QWidget
+        from synapse_net.tools.base_widget import BaseWidget
+
+        selector = QWidget()
+        selector.setLayout(QHBoxLayout())
+        selector.layout().addWidget(QLabel("image"))
+        combo = QComboBox()
+        combo.addItem("image")
+        selector.layout().addWidget(combo)
+        widget = SimpleNamespace(layer_selectors={"image": selector}, viewer=SimpleNamespace(layers={"image": layer}))
+        return BaseWidget._get_layer_selector_data(widget, "image")
+
+    def test_lazy_and_multiscale_data(self):
+        import dask.array as da
+        import napari
+
+        data = np.random.randint(0, 255, (8, 64, 64)).astype("uint8")
+        lazy = da.from_array(data, chunks=(4, 32, 32))
+        for layer in (napari.layers.Image(lazy), napari.layers.Image([lazy, lazy[:, ::2, ::2]], multiscale=True)):
+            result = self._get_data(layer)
+            self.assertIsInstance(result, np.ndarray)
+            np.testing.assert_array_equal(result, data)
 
 
 if __name__ == "__main__":
