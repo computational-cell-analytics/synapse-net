@@ -39,6 +39,7 @@ def get_supervised_loader(
     label_transform: Optional[callable] = None,
     label_paths: Optional[Tuple[str]] = None,
     raw_transform: Optional[callable] = None,
+    transform: Optional[callable] = None,
     **loader_kwargs,
 ) -> torch.utils.data.DataLoader:
     """Get a dataloader for supervised segmentation training.
@@ -56,7 +57,7 @@ def get_supervised_loader(
         add_boundary_transform: Whether to add a boundary channel to the training data.
         label_dtype: The datatype of the labels returned by the dataloader.
         rois: Optional region of interests for training.
-        sampler: Optional sampler to accept or reject patches for training. 
+        sampler: Optional sampler to accept or reject patches for training.
             By default a minimum instance sampler will be used, pass `False` to disable.
         ignore_label: Ignore label in the ground-truth. The areas marked by this label will be
             ignored in the loss computation. By default this option is not used.
@@ -65,6 +66,8 @@ def get_supervised_loader(
         label_paths: Optional paths containing the labels / annotations for training.
             If not given, the labels are expected to be contained in the `data_paths`.
         raw_transform: Normalization applied to the raw data. By default the torch_em standardization is used.
+        transform: Joint transformation applied to the raw data and the labels, after the
+            `label_transform`. By default padding and the standard augmentations are applied.
         loader_kwargs: Additional keyword arguments for the dataloader.
 
     Returns:
@@ -86,7 +89,9 @@ def get_supervised_loader(
             raise NotImplementedError
         label_transform = torch_em.transform.label.connected_components
 
-    if ndim == 2:
+    if transform is not None:  # A specific joint transform was passed, do nothing.
+        pass
+    elif ndim == 2:
         adjusted_patch_shape = _adjust_patch_shape(ndim, patch_shape)
         transform = torch_em.transform.Compose(
             torch_em.transform.PadIfNecessary(adjusted_patch_shape), torch_em.transform.get_augmentations(2)
@@ -149,7 +154,7 @@ def get_unsupervised_loader(
         sample_mask_key: The key to the sample mask dataset inside each file.
         bg_mask_paths: The filepaths to the background masks for each tomogram.
         bg_mask_key: The key to the background mask dataset inside each file.
-        sampler: Optional sampler to accept or reject patches for training. 
+        sampler: Optional sampler to accept or reject patches for training.
         exclude_top_and_bottom: Whether to exclude the five top and bottom slices to
             avoid artifacts at the border of tomograms.
         raw_transform: Normalization applied to the raw data. By default the torch_em standardization is used.
@@ -163,8 +168,10 @@ def get_unsupervised_loader(
         roi = None
 
     if sample_mask_paths is not None:
-        assert len(data_paths) == len(sample_mask_paths), \
-            f"Expected equal number of data_paths and sample_mask_paths, got {len(data_paths)} and {len(sample_mask_paths)}."
+        assert len(data_paths) == len(sample_mask_paths), (
+            "Expected equal number of data_paths and sample_mask_paths, "
+            f"got {len(data_paths)} and {len(sample_mask_paths)}."
+        )
     if bg_mask_paths is not None:
         assert len(data_paths) == len(bg_mask_paths), \
             f"Expected equal number of data_paths and bg_mask_paths, got {len(data_paths)} and {len(bg_mask_paths)}."
@@ -204,5 +211,3 @@ def get_unsupervised_loader(
     loader = torch_em.segmentation.get_data_loader(ds, batch_size=batch_size,
                                                    num_workers=num_workers, shuffle=True)
     return loader
-
-

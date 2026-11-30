@@ -121,7 +121,10 @@ def read_ome_zarr(uri: str, scale_level: int = 0, fs=None) -> Tuple[np.ndarray, 
         raise RuntimeError("The zarr library is required to read ome.zarr files.")
 
     def parse_s3_uri(uri):
-        return uri.lstrip("s3://")
+        return uri.removeprefix("s3://")
+
+    if (uri.startswith("s3") or fs is not None) and s3fs is None:
+        raise RuntimeError("The s3fs library is required to read ome.zarr files from s3.")
 
     if uri.startswith("s3"):
         if fs is None:
@@ -136,26 +139,26 @@ def read_ome_zarr(uri: str, scale_level: int = 0, fs=None) -> Tuple[np.ndarray, 
             raise ValueError(f"Cannot find the filepath at {uri}.")
         store = uri
 
-    with zarr.open(store, "r") as f:
-        multiscales = f.attrs["multiscales"][0]
+    f = zarr.open(store, "r")
+    multiscales = f.attrs["multiscales"][0]
 
-        # Read the axis and transformation metadata for this dataset, to determine the voxel size.
-        axes = [axis["name"] for axis in multiscales["axes"]]
-        assert set(axes) == set("xyz")
-        units = [axis.get("unit", "angstrom") for axis in multiscales["axes"]]
-        assert all(unit in ("angstrom", "nanometer") for unit in units)
+    # Read the axis and transformation metadata for this dataset, to determine the voxel size.
+    axes = [axis["name"] for axis in multiscales["axes"]]
+    assert set(axes) == set("xyz")
+    units = [axis.get("unit", "angstrom") for axis in multiscales["axes"]]
+    assert all(unit in ("angstrom", "nanometer") for unit in units)
 
-        transformations = multiscales["datasets"][scale_level]["coordinateTransformations"]
-        scale_transformation = [trafo["scale"] for trafo in transformations if trafo["type"] == "scale"][0]
+    transformations = multiscales["datasets"][scale_level]["coordinateTransformations"]
+    scale_transformation = [trafo["scale"] for trafo in transformations if trafo["type"] == "scale"][0]
 
-        # Convert the given unit size to nanometer.
-        # (It is typically given in angstrom, and we have to divide by a factor of 10).
-        unit_factor = [10.0 if unit == "angstrom" else 1.0 for unit in units]
-        voxel_size = {axis: scale / factor for axis, scale, factor in zip(axes, scale_transformation, unit_factor)}
+    # Convert the given unit size to nanometer.
+    # (It is typically given in angstrom, and we have to divide by a factor of 10).
+    unit_factor = [10.0 if unit == "angstrom" else 1.0 for unit in units]
+    voxel_size = {axis: scale / factor for axis, scale, factor in zip(axes, scale_transformation, unit_factor)}
 
-        # Get the internale path for the given scale and load the data.
-        internal_path = multiscales["datasets"][scale_level]["path"]
-        data = f[internal_path][:]
+    # Get the internale path for the given scale and load the data.
+    internal_path = multiscales["datasets"][scale_level]["path"]
+    data = f[internal_path][:]
 
     return data, voxel_size
 
@@ -207,7 +210,7 @@ def read_data_from_cryo_et_portal_run(
     if use_zarr_format:
         if output_path is None:
             scale_level = 0 if scale_level is None else scale_level
-            data, voxel_size = read_ome_zarr(tomo.s3_omezarr_dir, fs=fs)
+            data, voxel_size = read_ome_zarr(tomo.s3_omezarr_dir, scale_level=scale_level, fs=fs)
         else:
             # TODO: write the outuput to ome zarr, for all scale levels.
             raise NotImplementedError

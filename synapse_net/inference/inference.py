@@ -1,13 +1,15 @@
 import os
+from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Union
 
 import torch
 import numpy as np
 import pooch
+from torch_em.model import AnisotropicUNet, UNet2d
 
 from .active_zone import segment_active_zone
 from .compartments import segment_compartments
-from .mitochondria import segment_mitochondria
+from .mitochondria import segment_mitochondria, segment_mitochondria_fibsem
 from .ribbon_synapse import segment_ribbon_synapse_structures
 from .vesicles import segment_vesicles
 from .cristae import segment_cristae
@@ -16,197 +18,7 @@ from ..file_utils import get_cache_dir
 
 
 #
-# Functions to access SynapseNet's pretrained models.
-#
-
-
-def _get_model_registry():
-    registry = {
-        "active_zone": "c23652a8fe06daa113546af6d3200c4c1dcc79917056c6ed7357b8c93548372a",
-        "compartments": "527983720f9eb215c45c4f4493851fd6551810361eda7b79f185a0d304274ee1",
-        "mitochondria": "24625018a5968b36f39fa9d73b121a32e8f66d0f2c0540d3df2e1e39b3d58186",
-        "mitochondria2": "0ec4c48fb67ebcdf1c2a86710e1d5e40519758b867e49a6999d155e8eb15d459",
-        "cristae": "f96c90484f4ea92ac0515a06e389cc117580f02c2aacdc44b5828820cf38c3c3",
-        "cristae2": "0864945698862df043adc51c0034289a579b0622a61164e5ebd00a24ee25d075",
-        "cristae3": "5cb8699487bd21204071cbfb784a7f5c2bb6ab5f347a9d02a913aa27ae70eca4",
-        "cristae4": "214bf0848c2c3c7459a576c5d46416750e1b9947002674545904f069ddc75066",
-        "cristae5": "fcef96640a8223a11cec72fa129566d9c31deee71c99929d1f246d46f567d0b7",
-        "ribbon": "7c947f0ddfabe51a41d9d05c0a6ca7d6b238f43df2af8fffed5552d09bb075a9",
-        "vesicles_2d": "eb0b74f7000a0e6a25b626078e76a9452019f2d1ea6cf2033073656f4f055df1",
-        "vesicles_3d": "b329ec1f57f305099c984fbb3d7f6ae4b0ff51ec2fa0fa586df52dad6b84cf29",
-        "vesicles_cryo": "782f5a21c3cda82c4e4eaeccc754774d5aaed5929f8496eb018aad7daf91661b",
-        # Additional models that are only available in the CLI, not in the plugin model selection.
-        "vesicles_2d_maus": "01506895df6343fc33ffc9c9eb3f975bf42eb4eaaaf4848bac83b57f1b46e460",
-        "vesicles_3d_endbulb": "8582c7e3e5f16ef2bf34d6f9e34644862ca3c76835c9e7d44475c9dd7891d228",
-        "vesicles_3d_innerear": "924f0f7cfb648a3a6931c1d48d8b1fdc6c0c0d2cb3330fe2cae49d13e7c3b69d",
-    }
-    urls = {
-        "active_zone": "https://owncloud.gwdg.de/index.php/s/wpea9FH9waG4zJd/download",
-        "compartments": "https://owncloud.gwdg.de/index.php/s/DnFDeTmDDmZrDDX/download",
-        "mitochondria": "https://owncloud.gwdg.de/index.php/s/1T542uvzfuruahD/download",
-        "mitochondria2": "https://owncloud.gwdg.de/index.php/s/jivHzhpsqXN3PoH/download",
-        "cristae": "https://owncloud.gwdg.de/index.php/s/Df7OUOyQ1Kc2eEO/download",
-        "cristae2": "https://owncloud.gwdg.de/index.php/s/qe0R5pRgH2m0pQ5/download",
-        "cristae3": "https://owncloud.gwdg.de/index.php/s/51X1et8d7pOfdhU/download",
-        "cristae4": "https://owncloud.gwdg.de/index.php/s/XoepbLjeT4csq1t/download",
-        "cristae5": "https://owncloud.gwdg.de/index.php/s/XD0ns5wrBrBdLub/download",
-        "ribbon": "https://owncloud.gwdg.de/index.php/s/S3b5l0liPP1XPYA/download",
-        "vesicles_2d": "https://owncloud.gwdg.de/index.php/s/d72QIvdX6LsgXip/download",
-        "vesicles_3d": "https://owncloud.gwdg.de/index.php/s/A425mkAOSqePDhx/download",
-        "vesicles_cryo": "https://owncloud.gwdg.de/index.php/s/e2lVdxjCJuZkLJm/download",
-        # Additional models that are only available in the CLI, not in the plugin model selection.
-        "vesicles_2d_maus": "https://owncloud.gwdg.de/index.php/s/sZ8woLr0zs5zOpv/download",
-        "vesicles_3d_endbulb": "https://owncloud.gwdg.de/index.php/s/16tmnWrEDpYIMzU/download",
-        "vesicles_3d_innerear": "https://owncloud.gwdg.de/index.php/s/UFUCYivsCxrqISX/download",
-    }
-    cache_dir = get_cache_dir()
-    models = pooch.create(
-        path=os.path.join(cache_dir, "models"),
-        base_url="",
-        registry=registry,
-        urls=urls,
-    )
-    return models
-
-
-def get_available_models() -> List[str]:
-    """Get the names of all available pretrained models.
-
-    Returns:
-        The list of available model names.
-    """
-    model_registry = _get_model_registry()
-    return list(model_registry.urls.keys())
-
-
-def get_model_path(model_type: str) -> str:
-    """Get the local path to a pretrained model.
-
-    Args:
-        The model type.
-
-    Returns:
-        The local path to the model.
-    """
-    model_registry = _get_model_registry()
-    model_path = model_registry.fetch(model_type)
-    return model_path
-
-
-def get_model(model_type: str, device: Optional[Union[str, torch.device]] = None) -> torch.nn.Module:
-    """Get the model for a specific segmentation type.
-
-    Args:
-        model_type: The model for one of the following segmentation tasks:
-            'vesicles_3d', 'active_zone', 'compartments', 'mitochondria', 'ribbon', 'vesicles_2d', 'vesicles_cryo'.
-        device: The device to use.
-
-    Returns:
-        The model.
-    """
-    if device is None:
-        device = get_device(device)
-    model_path = get_model_path(model_type)
-    model = _restore_legacy_attributes(torch.load(model_path, weights_only=False))
-    model.to(device)
-    return model
-
-
-#
-# Functions for training resolution / voxel size.
-#
-
-
-def get_model_training_resolution(model_type: str) -> Dict[str, float]:
-    """Get the average resolution / voxel size of the training data for a given pretrained model.
-
-    Args:
-        model_type: The name of the pretrained model.
-
-    Returns:
-        Mapping of axis (x, y, z) to the voxel size (in nm) of that axis.
-    """
-    resolutions = {
-        "active_zone": {"x": 1.38, "y": 1.38, "z": 1.38},
-        "compartments": {"x": 3.47, "y": 3.47, "z": 3.47},
-        "mitochondria": {"x": 2.07, "y": 2.07, "z": 2.07},
-        "mitochondria2": {"x": 2.87, "y": 2.87, "z": 2.87},
-        "cristae": {"x": 1.44, "y": 1.44, "z": 1.44},
-        "cristae2": {"x": 1.44, "y": 1.44, "z": 1.44},
-        "cristae3": {"x": 1.44, "y": 1.44, "z": 1.44},
-        "cristae4": {"x": 1.74, "y": 1.74, "z": 1.74},
-        "cristae5": {"x": 1.74, "y": 1.74, "z": 1.74},
-        "ribbon": {"x": 1.188, "y": 1.188, "z": 1.188},
-        "vesicles_2d": {"x": 1.35, "y": 1.35},
-        "vesicles_3d": {"x": 1.35, "y": 1.35, "z": 1.35},
-        "vesicles_cryo": {"x": 1.35, "y": 1.35, "z": 0.88},
-        # TODO add the correct resolutions, these are the resolutions of the source models.
-        "vesicles_2d_maus": {"x": 1.35, "y": 1.35},
-        "vesicles_3d_endbulb": {"x": 1.35, "y": 1.35, "z": 1.35},
-        "vesicles_3d_innerear": {"x": 1.35, "y": 1.35, "z": 1.35},
-    }
-    return resolutions[model_type]
-
-
-def get_model_training_patch_shape(model_type: str) -> Dict[str, int]:
-    """Get the patch shape that was used for training a given pretrained model.
-
-    Args:
-        model_type: The name of the pretrained model.
-
-    Returns:
-        Mapping of axis (z, y, x) to the patch size of that axis. Only y and x for 2d models.
-    """
-    # The patch shapes are taken from the training scripts, the paths are relative to 'scripts/'.
-    # UNCERTAIN marks values that were inferred from related models rather than from the actual training run.
-    patch_shapes = {
-        "active_zone": {"z": 48, "y": 384, "x": 384},  # cooper/revision/train_az.py
-        "compartments": {"z": 64, "y": 384, "x": 384},  # cooper/training/train_compartments.py
-        "mitochondria": {"z": 32, "y": 256, "x": 256},  # cooper/training/train_mitochondria.py
-        "mitochondria2": {"z": 32, "y": 256, "x": 256},  # cooper/training/train_mitochondria.py
-        "cristae": {"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
-        "cristae2": {"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
-        "cristae3": {"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
-        "cristae4": {"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
-        "cristae5": {"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
-        "ribbon": {"z": 64, "y": 512, "x": 512},  # inner_ear/training/train_structure_segmentation.py
-        "vesicles_2d": {"y": 256, "x": 256},  # cooper/training/train_vesicles.py
-        "vesicles_3d": {"z": 48, "y": 256, "x": 256},  # cooper/training/train_vesicles.py
-        "vesicles_cryo": {"z": 48, "y": 256, "x": 256},  # cryo/vesicles/train_domain_adaptation.py
-        "vesicles_2d_maus": {"y": 256, "x": 256},  # UNCERTAIN: assumed to be the same as for vesicles_2d.
-        "vesicles_3d_endbulb": {"z": 48, "y": 256, "x": 256},  # wichmann/train_domain_adaptation.py
-        "vesicles_3d_innerear": {"z": 48, "y": 256, "x": 256},  # inner_ear/training/train_domain_adaptation_vesicles.py
-    }
-    return patch_shapes[model_type]
-
-
-def compute_scale_from_voxel_size(
-    voxel_size: Dict[str, float],
-    model_type: str
-) -> List[float]:
-    """Compute the appropriate scale factor for inference with a given pretrained model.
-
-    Args:
-        voxel_size: The voxel size of the data for inference.
-        model_type: The name of the pretrained model.
-
-    Returns:
-        The scale factor, as a list in zyx order.
-    """
-    training_voxel_size = get_model_training_resolution(model_type)
-    scale = [
-        voxel_size["x"] / training_voxel_size["x"],
-        voxel_size["y"] / training_voxel_size["y"],
-    ]
-    if len(voxel_size) == 3 and len(training_voxel_size) == 3:
-        scale.append(
-            voxel_size["z"] / training_voxel_size["z"]
-        )
-    return scale
-
-
-#
-# Convenience functions for segmentation.
+# Segmentation of ribbon synapse structures with post-processing.
 #
 
 
@@ -272,6 +84,301 @@ def _segment_ribbon_AZ(
     return segmentations
 
 
+#
+# Functions to access SynapseNet's pretrained models.
+#
+
+
+_BIOIMAGEIO_URL = "https://hypha.aicell.io/bioimage-io/artifacts/{}/files/weights.pt?version=v0"
+_OWNCLOUD_URL = "https://owncloud.gwdg.de/index.php/s/{}/download"
+
+
+@dataclass(frozen=True)
+class _ModelSpec:
+    sha256: str
+    url: str
+    # The average voxel size of the training data in nm, by axis.
+    resolution: Dict[str, float]
+    # The training patch shape, by axis. A 2D model has no z axis.
+    # The patch shapes are taken from the training scripts, the paths are relative to 'scripts/'.
+    # UNCERTAIN marks values that were inferred from related models rather than from the actual training run.
+    patch_shape: Dict[str, int]
+    segmentation: Callable
+    # The overrides of the default U-Net arguments in `_build_unet`, for a model that is downloaded
+    # as a state dict from bioimage.io. None for a model that is downloaded as a pickled model.
+    unet: Optional[dict] = None
+
+
+# The plugin offers the subset of these models that is listed in `synapse_net.tools.segmentation_widget`.
+_MODELS = {
+    "active_zone": _ModelSpec(
+        sha256="e953ba83cae6edb24fd74cd6c8ec05ac4f2c406f286b946ea69352d9cbc040b3",
+        url=_BIOIMAGEIO_URL.format("loyal-butterfly"),
+        resolution={"x": 1.38, "y": 1.38, "z": 1.38},
+        patch_shape={"z": 48, "y": 384, "x": 384},  # cooper/revision/train_az.py
+        segmentation=segment_active_zone,
+        unet={"out_channels": 1},
+    ),
+    "compartments": _ModelSpec(
+        sha256="c4cba43527930e162ce600f71b37ae78d1e76a127de240413086f008bd00cc24",
+        url=_BIOIMAGEIO_URL.format("quiet-lobster"),
+        resolution={"x": 3.47, "y": 3.47, "z": 3.47},
+        patch_shape={"z": 64, "y": 384, "x": 384},  # cooper/training/train_compartments.py
+        segmentation=segment_compartments,
+        unet={},
+    ),
+    "mitochondria": _ModelSpec(
+        sha256="24625018a5968b36f39fa9d73b121a32e8f66d0f2c0540d3df2e1e39b3d58186",
+        url=_OWNCLOUD_URL.format("1T542uvzfuruahD"),
+        resolution={"x": 2.07, "y": 2.07, "z": 2.07},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # cooper/training/train_mitochondria.py
+        segmentation=segment_mitochondria,
+    ),
+    "mitochondria2": _ModelSpec(
+        sha256="45b3e890d928bd9145ecf3b8676f4e1ed5f9938cad1ab51343b9ed07f2d1de24",
+        url=_BIOIMAGEIO_URL.format("brave-hedgehog"),
+        resolution={"x": 2.87, "y": 2.87, "z": 2.87},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # cooper/training/train_mitochondria.py
+        segmentation=segment_mitochondria,
+        unet={},
+    ),
+    "mitochondria_fibsem": _ModelSpec(
+        sha256="092d94e11753473f4590c4b0aa9a6406b60b81639bdf6a37a1edcffb7476dbca",
+        url=_BIOIMAGEIO_URL.format("affable-zebra"),
+        resolution={"x": 5.0, "y": 5.0, "z": 25.0},
+        patch_shape={"z": 32, "y": 512, "x": 512},  # volume_em/training/train_mitochondria_vol_em.py
+        segmentation=segment_mitochondria_fibsem,
+        unet={"norm": None, "scale_factors": [[1, 2, 2], [1, 2, 2], [2, 2, 2], [2, 2, 2]]},
+    ),
+    "cristae": _ModelSpec(
+        sha256="f96c90484f4ea92ac0515a06e389cc117580f02c2aacdc44b5828820cf38c3c3",
+        url=_OWNCLOUD_URL.format("Df7OUOyQ1Kc2eEO"),
+        resolution={"x": 1.44, "y": 1.44, "z": 1.44},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
+        segmentation=segment_cristae,
+    ),
+    "cristae2": _ModelSpec(
+        sha256="0864945698862df043adc51c0034289a579b0622a61164e5ebd00a24ee25d075",
+        url=_OWNCLOUD_URL.format("qe0R5pRgH2m0pQ5"),
+        resolution={"x": 1.44, "y": 1.44, "z": 1.44},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
+        segmentation=segment_cristae,
+    ),
+    "cristae3": _ModelSpec(
+        sha256="5cb8699487bd21204071cbfb784a7f5c2bb6ab5f347a9d02a913aa27ae70eca4",
+        url=_OWNCLOUD_URL.format("51X1et8d7pOfdhU"),
+        resolution={"x": 1.44, "y": 1.44, "z": 1.44},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
+        segmentation=segment_cristae,
+    ),
+    "cristae4": _ModelSpec(
+        sha256="214bf0848c2c3c7459a576c5d46416750e1b9947002674545904f069ddc75066",
+        url=_OWNCLOUD_URL.format("XoepbLjeT4csq1t"),
+        resolution={"x": 1.74, "y": 1.74, "z": 1.74},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
+        segmentation=segment_cristae,
+    ),
+    "cristae5": _ModelSpec(
+        sha256="70c13da6687dd994c8a01c30fc5e19613fb55761778db2ae98529cf3a4a55b51",
+        url=_BIOIMAGEIO_URL.format("gorgeous-eagle"),
+        resolution={"x": 1.74, "y": 1.74, "z": 1.74},
+        patch_shape={"z": 32, "y": 256, "x": 256},  # Confirmed by the model's trainer.
+        segmentation=segment_cristae,
+        unet={"in_channels": 2, "norm": None},
+    ),
+    "ribbon": _ModelSpec(
+        sha256="22b89cf25bdca3477612c403f1c8402b61e8e17f93fa3b6ba988201a0ca076e0",
+        url=_BIOIMAGEIO_URL.format("determined-bat"),
+        resolution={"x": 1.188, "y": 1.188, "z": 1.188},
+        patch_shape={"z": 64, "y": 512, "x": 512},  # inner_ear/training/train_structure_segmentation.py
+        segmentation=_segment_ribbon_AZ,
+        unet={"out_channels": 3},
+    ),
+    "vesicles_2d": _ModelSpec(
+        sha256="0ddfbcd4cf2ba45f11f854d3bd60726dc1248af186e75fd95934e19a7fdc21a3",
+        url=_BIOIMAGEIO_URL.format("adaptable-microbe"),
+        resolution={"x": 1.35, "y": 1.35},
+        patch_shape={"y": 256, "x": 256},  # cooper/training/train_vesicles.py
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+    "vesicles_3d": _ModelSpec(
+        sha256="c831e0370607a8010ae33e6b63db291b437ba6cca3ef759e31f49a9e5b871fff",
+        url=_BIOIMAGEIO_URL.format("funny-bug"),
+        resolution={"x": 1.35, "y": 1.35, "z": 1.35},
+        patch_shape={"z": 48, "y": 256, "x": 256},  # cooper/training/train_vesicles.py
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+    "vesicles_cryo": _ModelSpec(
+        sha256="8b5a4678da3984346e595f3245b45ac63e1d6dd7722b4cd041dd2b145d5ea548",
+        url=_BIOIMAGEIO_URL.format("generous-lobster"),
+        resolution={"x": 1.35, "y": 1.35, "z": 0.88},
+        patch_shape={"z": 48, "y": 256, "x": 256},  # cryo/vesicles/train_domain_adaptation.py
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+    # TODO add the correct resolutions for the next three models, these are the resolutions of the source models.
+    "vesicles_2d_maus": _ModelSpec(
+        sha256="99f70f1ba300f7d0b6468f07457dfcae0250917775d01f1b09b317b6c2e55c96",
+        url=_BIOIMAGEIO_URL.format("hardworking-parrot"),
+        resolution={"x": 1.35, "y": 1.35},
+        patch_shape={"y": 256, "x": 256},  # UNCERTAIN: assumed to be the same as for vesicles_2d.
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+    "vesicles_3d_endbulb": _ModelSpec(
+        sha256="6ab8a086099b4b16f497a2e20728700c3f9d2437780e38df38edf9aac23b938d",
+        url=_BIOIMAGEIO_URL.format("angry-flamingo"),
+        resolution={"x": 1.35, "y": 1.35, "z": 1.35},
+        patch_shape={"z": 48, "y": 256, "x": 256},  # wichmann/train_domain_adaptation.py
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+    "vesicles_3d_innerear": _ModelSpec(
+        sha256="679615657484c1c93c1e241cd328943fead2a907e17259853ed5fe8166110696",
+        url=_BIOIMAGEIO_URL.format("discreet-angelfish"),
+        resolution={"x": 1.35, "y": 1.35, "z": 1.35},
+        patch_shape={"z": 48, "y": 256, "x": 256},  # inner_ear/training/train_domain_adaptation_vesicles.py
+        segmentation=segment_vesicles,
+        unet={},
+    ),
+}
+
+
+def _get_model_registry():
+    cache_dir = get_cache_dir()
+    models = pooch.create(
+        path=os.path.join(cache_dir, "models"),
+        base_url="",
+        registry={name: spec.sha256 for name, spec in _MODELS.items()},
+        urls={name: spec.url for name, spec in _MODELS.items()},
+    )
+    return models
+
+
+def _build_unet(model_type):
+    spec = _MODELS[model_type]
+    kwargs = {"in_channels": 1, "out_channels": 2, "initial_features": 32, "gain": 2, "final_activation": "Sigmoid"}
+    if "z" not in spec.patch_shape:
+        return UNet2d(**{**kwargs, "depth": 4, **spec.unet})
+    kwargs.update(scale_factors=[[1, 2, 2], [2, 2, 2], [2, 2, 2], [2, 2, 2]], norm="InstanceNorm")
+    return AnisotropicUNet(**{**kwargs, **spec.unet})
+
+
+def _state_dict_to_model(state_dict_path, model_type, model_path):
+    state = torch.load(state_dict_path, map_location="cpu", weights_only=True)
+    model = _build_unet(model_type)
+    model.load_state_dict({k.removeprefix("unet."): v for k, v in state.items()})
+    # Save to a temporary file first, so that an interrupted conversion does not leave a broken model.
+    tmp_path = model_path + ".tmp"
+    torch.save(model, tmp_path)
+    os.replace(tmp_path, model_path)
+
+
+def get_available_models() -> List[str]:
+    """Get the names of all available pretrained models.
+
+    Returns:
+        The list of available model names.
+    """
+    return list(_MODELS)
+
+
+def get_model_path(model_type: str) -> str:
+    """Get the local path to a pretrained model.
+
+    Args:
+        The model type.
+
+    Returns:
+        The local path to the model.
+    """
+    model_registry = _get_model_registry()
+    spec = _MODELS.get(model_type)
+    if spec is None or spec.unet is None:
+        return model_registry.fetch(model_type)
+
+    # A bioimage.io model ships a state dict. It is converted once into a pickled model, like the other
+    # registry entries, and then removed. The hash in the file name makes a registry update trigger a new download.
+    model_path = os.path.join(model_registry.abspath, f"{model_type}-{spec.sha256[:8]}.pt")
+    if not os.path.exists(model_path):
+        state_dict_path = model_registry.fetch(model_type)
+        _state_dict_to_model(state_dict_path, model_type, model_path)
+        os.remove(state_dict_path)
+    return model_path
+
+
+def get_model(model_type: str, device: Optional[Union[str, torch.device]] = None) -> torch.nn.Module:
+    """Get a pretrained model.
+
+    Args:
+        model_type: The name of the pretrained model, see `get_available_models`.
+        device: The device to use.
+
+    Returns:
+        The model.
+    """
+    if device is None:
+        device = get_device(device)
+    model_path = get_model_path(model_type)
+    model = _restore_legacy_attributes(torch.load(model_path, weights_only=False))
+    model.to(device)
+    return model
+
+
+#
+# Functions for training resolution / voxel size.
+#
+
+
+def get_model_training_resolution(model_type: str) -> Dict[str, float]:
+    """Get the average resolution / voxel size of the training data for a given pretrained model.
+
+    Args:
+        model_type: The name of the pretrained model.
+
+    Returns:
+        Mapping of axis (x, y, z) to the voxel size (in nm) of that axis.
+    """
+    return dict(_MODELS[model_type].resolution)
+
+
+def get_model_training_patch_shape(model_type: str) -> Dict[str, int]:
+    """Get the patch shape that was used for training a given pretrained model.
+
+    Args:
+        model_type: The name of the pretrained model.
+
+    Returns:
+        Mapping of axis (z, y, x) to the patch size of that axis. Only y and x for 2d models.
+    """
+    return dict(_MODELS[model_type].patch_shape)
+
+
+def compute_scale_from_voxel_size(
+    voxel_size: Dict[str, float],
+    model_type: str
+) -> List[float]:
+    """Compute the appropriate scale factor for inference with a given pretrained model.
+
+    Args:
+        voxel_size: The voxel size of the data for inference.
+        model_type: The name of the pretrained model.
+
+    Returns:
+        The scale factor, as a list in zyx order, or in yx order for 2D data or a 2D model.
+    """
+    training_voxel_size = get_model_training_resolution(model_type)
+    axes = "zyx" if len(voxel_size) == 3 and len(training_voxel_size) == 3 else "yx"
+    return [voxel_size[ax] / training_voxel_size[ax] for ax in axes]
+
+
+#
+# Convenience functions for segmentation.
+#
+
+
 def get_segmentation_function(model_type: str) -> Callable:
     """Get the segmentation function associated with a model type.
 
@@ -284,16 +391,11 @@ def get_segmentation_function(model_type: str) -> Callable:
     Raises:
         ValueError: If the model type is unknown.
     """
+    if model_type in _MODELS:
+        return _MODELS[model_type].segmentation
+    # A name that is not in the model registry is resolved by the structure in the name.
     if model_type.startswith("vesicles"):
         return segment_vesicles
-    if model_type in ("mitochondria", "mitochondria2"):
-        return segment_mitochondria
-    if model_type == "active_zone":
-        return segment_active_zone
-    if model_type == "compartments":
-        return segment_compartments
-    if model_type == "ribbon":
-        return _segment_ribbon_AZ
     if "cristae" in model_type:
         return segment_cristae
     raise ValueError(f"Unknown model type: {model_type}")

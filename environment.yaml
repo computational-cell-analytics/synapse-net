@@ -3,10 +3,9 @@ channels:
 name:
     synapse-net
 dependencies:
-    - bioimageio.core
     - bioimage-cpp
+    - bioimage-py
     - kornia
-    - magicgui
     - napari >=0.7.0
     - pip
     - pyqt
@@ -16,6 +15,6 @@ dependencies:
     - torch_em >=0.10.9
     - torchvision
     - trimesh
-    - zarr <3
+    - zarr
     - pip:
         - napari-skimage-regionprops

@@ -13,6 +13,7 @@ setup(
     license="MIT",
     install_requires=[
         "bioimage-cpp",
+        "bioimage-py",
         "python-elf>=0.9.0",
         "torch_em>=0.10.9",
         "networkx",
@@ -31,8 +32,7 @@ setup(
     extras_require={
         # Dependencies for the napari plugin GUI. Install with `pip install synapse_net[napari]`.
         "napari": [
-            "napari>=0.5.0,<0.7.0",
-            "magicgui",
+            "napari>=0.7.0",
             "qtpy",
             "superqt",
             "napari-skimage-regionprops",
