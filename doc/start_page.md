@@ -111,6 +111,9 @@ We currently provide seven different widgets, which are explained in the followi
 The `Segmentation` widget enables segmenting synaptic structures with the SynapseNet [models](#segmentation-models).
 Select the image layer to segment from the `Image data` dropdown and the structure to segment from the `Target Structure` dropdown.
 Then select the model for your data from the `Model` dropdown, which only lists the models for the chosen structure.
+The model names refer to the type of data, for example `Vesicles` offers `Tomography 3D` (`vesicles_3d`), `2D Micrographs` (`vesicles_2d`) and `Cryo-ET` (`vesicles_cryo`), and `Mitochondria` offers `Tomography` (`mitochondria2`) and `FIB-SEM` (`mitochondria_fibsem`).
+Selecting a model sets the tiling and post-processing parameters in `Advanced Settings` to the defaults for this model.
+`Cristae` segmentation requires a mitochondria segmentation and `Ribbon synapse` segmentation requires a vesicle segmentation, which you select in the `Extra Segmentation` dropdown in `Advanced Settings`.
 Then press `Run Segmentation`. To display a progress bar click on `activity` in the lower right.
 The screenshot below shows the Segmentation UI and a segmentation result for 2D vesicle segmentation.
 
