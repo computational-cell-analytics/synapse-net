@@ -138,12 +138,21 @@ def pool_visualization_cli():
     )
 
 
+def _parse_voxel_size(values):
+    """Parse a voxel size in nm given as one (isotropic) or three (z, y, x) values."""
+    if values is None:
+        return None
+    if len(values) not in (1, 3):
+        raise ValueError(f"Expected one (isotropic) or three (z, y, x) values for the voxel size, got {values}.")
+    return dict(zip("zyx", values * 3 if len(values) == 1 else values))
+
+
 # TODO: handle kwargs
 def segmentation_cli():
     parser = argparse.ArgumentParser(description="Run segmentation.")
     parser.add_argument(
         "--input_path", "-i", required=True,
-        help="The filepath to the mrc file or the directory containing the tomogram data."
+        help="The filepath to the mrc file / OME-Zarr or the directory containing the tomogram data."
     )
     parser.add_argument(
         "--output_path", "-o", required=True,
@@ -187,9 +196,16 @@ def segmentation_cli():
         "--segmentation_key", "-s",
         help="If given, the outputs will be saved to an hdf5 file with this key. Otherwise they will be saved as tif.",
     )
-    parser.add_argument(
-        "--scale", type=float,
-        help="The factor for rescaling the data before inference. "
+    scale_group = parser.add_mutually_exclusive_group()
+    scale_group.add_argument(
+        "--voxel_size", type=float, nargs="+",
+        help="The voxel size of the input data in nm, either one value (isotropic) or three values (z y x). "
+        "By default, the voxel size is read from the input data (mrc/rec or OME-Zarr). "
+        "The data is rescaled based on the voxel size to match the training resolution of the model."
+    )
+    scale_group.add_argument(
+        "--scale", type=float, nargs="+",
+        help="The factor for rescaling the data before inference, either one value or three values (z y x). "
         "By default, the scaling factor will be derived from the voxel size of the input data. "
         "If this parameter is given it will over-ride the default behavior. "
     )
@@ -240,7 +256,10 @@ def segmentation_cli():
     # Otherwise, we set the model resolution to None and use the scaling factor provided by the user.
     else:
         model_resolution = None
-        scale = (2 if is_2d else 3) * (args.scale,)
+        ndim = 2 if is_2d else 3
+        if len(args.scale) not in (1, ndim):
+            raise ValueError(f"Expected one or {ndim} values for --scale, got {args.scale}.")
+        scale = tuple(args.scale * ndim if len(args.scale) == 1 else args.scale)
 
     if args.scalable:
         if not args.model.startswith(("vesicle", "mito", "active")):
@@ -264,8 +283,8 @@ def segmentation_cli():
         args.input_path, args.output_path, segmentation_function,
         mask_input_path=args.mask_path, force=args.force, data_ext=args.data_ext,
         output_key=args.segmentation_key, model_resolution=model_resolution, scale=scale,
-        allocate_output=allocate_output, extra_input_path=args.extra_input_path,
-        extra_input_ext=args.extra_input_ext
+        voxel_size=_parse_voxel_size(args.voxel_size), allocate_output=allocate_output,
+        extra_input_path=args.extra_input_path, extra_input_ext=args.extra_input_ext
     )
 
 
@@ -293,8 +312,8 @@ def cristae_analysis_helper(
         crista_key: Internal dataset key for the crista segmentation. If None the crista files are
             assumed to be tif, otherwise hdf5 with this key.
         mito_key: Internal dataset key for the mitochondria segmentation, analogous to crista_key.
-        voxel_size: Voxel size in nm applied to every file. If None it is read per file from the
-            raw tomogram given via tomogram_path.
+        voxel_size: Voxel size in nm applied to every file, a single value or a dict keyed by axis name.
+            If None it is read per file from the raw tomogram given via tomogram_path.
         tomogram_path: Raw tomogram (mrc/rec) - a single file or a directory - used to read the
             voxel size when voxel_size is None.
         membrane_thickness_nm: Membrane shell thickness in nm.
@@ -334,6 +353,9 @@ def cristae_analysis_helper(
                 f"crista segmentations ({len(crista_files)})."
             )
         voxel_sizes = [read_voxel_size(path) for path in tomo_files]
+        missing = [path for path, vs in zip(tomo_files, voxel_sizes) if vs is None]
+        if missing:
+            raise ValueError(f"The voxel size could not be read from {missing}. Please pass it via --voxel_size.")
     else:
         raise ValueError("Provide either --voxel_size or --tomogram_path to determine the voxel size.")
 
@@ -395,9 +417,9 @@ def cristae_analysis_cli():
         help="The key in the mitochondria segmentation file, analogous to --crista_key."
     )
     parser.add_argument(
-        "--voxel_size", type=float,
-        help="The voxel size in nm, applied to all inputs. If not given it is read from the raw tomogram "
-        "passed via --tomogram_path."
+        "--voxel_size", type=float, nargs="+",
+        help="The voxel size in nm, applied to all inputs, either one value (isotropic) or three values (z y x). "
+        "If not given it is read from the raw tomogram passed via --tomogram_path."
     )
     parser.add_argument(
         "--tomogram_path",
@@ -466,7 +488,7 @@ def cristae_analysis_cli():
     cristae_analysis_helper(
         args.crista_path, args.mito_path, args.output_path,
         crista_key=args.crista_key, mito_key=args.mito_key,
-        voxel_size=args.voxel_size, tomogram_path=args.tomogram_path,
+        voxel_size=_parse_voxel_size(args.voxel_size), tomogram_path=args.tomogram_path,
         membrane_thickness_nm=args.membrane_thickness, border_gap_nm=args.border_gap,
         method=args.method, membrane_mode=args.membrane_mode,
         junction_mode=args.junction_mode, max_extension_nm=args.max_extension,

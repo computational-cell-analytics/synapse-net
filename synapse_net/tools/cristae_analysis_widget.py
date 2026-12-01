@@ -94,13 +94,7 @@ class CristaeAnalysisWidget(BaseWidget):
         )
         setting_values.layout().addLayout(layout)
 
-        self.voxel_size_param, layout = self._add_float_param(
-            "voxel_size", 0.0, min_val=0.0, max_val=100.0,
-            title="Voxel Size (nm, 0 = auto)", step=0.1,
-            tooltip="Voxel size of the input volume in nanometers. "
-                    "Set to 0 (default) to auto-detect from layer metadata.",
-        )
-        setting_values.layout().addLayout(layout)
+        setting_values.layout().addLayout(self._create_voxel_size_param(self.crista_selector_name))
 
         self.mm_thickness_param, layout = self._add_float_param(
             "mm_thickness", 8.0, min_val=1.0, max_val=30.0,
@@ -227,10 +221,9 @@ class CristaeAnalysisWidget(BaseWidget):
             show_info("Please select both a crista mask and a mito segmentation layer.")
             return None
 
-        metadata = self._get_layer_selector_data(self.crista_selector_name, return_metadata=True)
-        voxel_size = self._handle_resolution(metadata, self.voxel_size_param, crista_mask.ndim, return_as_list=False)
+        voxel_size = self._get_voxel_size(crista_mask.ndim, return_as_list=False)
         if voxel_size is None:
-            show_info("Please provide a voxel size (or ensure layer metadata contains voxel_size).")
+            show_info("Please enter the voxel size.")
             return None
 
         ref_layer = self._get_layer_selector_layer(self.crista_selector_name)

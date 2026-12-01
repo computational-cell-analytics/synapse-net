@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("XDG_CONFIG_HOME", os.path.join(tempfile.gettempdir(), "synapse-net-test-config"))
 os.environ.setdefault("XDG_CACHE_HOME", os.path.join(tempfile.gettempdir(), "synapse-net-test-cache"))
 
+import napari
 from qtpy.QtWidgets import QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QSpinBox
 
 from synapse_net.inference import get_segmentation_function as public_get_segmentation_function
@@ -227,7 +228,7 @@ class TestSegmentationWidget(unittest.TestCase):
 
         with (
             mock.patch.object(self.widget, "_get_layer_selector_data", side_effect=get_layer_data),
-            mock.patch.object(self.widget, "_handle_resolution", return_value=None),
+            mock.patch.object(self.widget, "_get_layer_selector_layer", return_value=napari.layers.Image(image)),
             mock.patch.object(segmentation_widget, "get_device", return_value="cpu"),
             mock.patch.object(segmentation_widget, "get_model", return_value=model),
             mock.patch.object(segmentation_widget, "_get_current_tiling", return_value={}),
@@ -252,7 +253,7 @@ class TestSegmentationWidget(unittest.TestCase):
 
         with (
             mock.patch.object(self.widget, "_get_layer_selector_data", side_effect=get_layer_data),
-            mock.patch.object(self.widget, "_handle_resolution", return_value=None),
+            mock.patch.object(self.widget, "_get_layer_selector_layer", return_value=napari.layers.Image(image)),
             mock.patch.object(segmentation_widget, "get_device", return_value="cpu"),
             mock.patch.object(segmentation_widget, "get_model", return_value=model),
             mock.patch.object(segmentation_widget, "_get_current_tiling", return_value={}),
@@ -284,7 +285,7 @@ class TestSegmentationWidget(unittest.TestCase):
 
         with (
             mock.patch.object(self.widget, "_get_layer_selector_data", side_effect=get_layer_data),
-            mock.patch.object(self.widget, "_handle_resolution", return_value=None),
+            mock.patch.object(self.widget, "_get_layer_selector_layer", return_value=napari.layers.Image(image)),
             mock.patch.object(segmentation_widget, "get_device", return_value="cpu"),
             mock.patch.object(segmentation_widget, "get_model", return_value=object()),
             mock.patch.object(segmentation_widget, "_get_current_tiling", return_value={}),
@@ -308,6 +309,48 @@ class TestSegmentationWidget(unittest.TestCase):
                 expected = spec[name]["tooltip"]
                 self.assertTrue(expected)  # a non-empty description is configured
                 self.assertEqual(self.widget.postprocessing_parameter_widgets[name].toolTip(), expected)
+
+
+class TestVoxelSizeInput(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        with mock.patch.object(segmentation_widget.napari, "current_viewer", return_value=_Viewer()):
+            self.widget = segmentation_widget.SegmentationWidget()
+
+    def _prefill(self, layer):
+        from synapse_net.tools import base_widget
+
+        with (
+            mock.patch.object(self.widget, "_get_layer_selector_layer", return_value=layer),
+            mock.patch.object(base_widget, "show_info") as show_info,
+        ):
+            self.widget._prefill_voxel_size(self.widget.image_selector_name)
+        return show_info.call_args.args[0]
+
+    def test_prefill_and_manual_entry(self):
+        image = np.zeros((2, 4, 4), dtype="float32")
+
+        message = self._prefill(napari.layers.Image(image, metadata={"voxel_size": {"z": 25.0, "y": 5.0, "x": 5.0}}))
+        self.assertFalse(self.widget.voxel_size_isotropic.isChecked())
+        self.assertEqual(self.widget._get_voxel_size(3), [25.0, 5.0, 5.0])
+        self.assertIn("file metadata: z: 25, y: 5, x: 5 nm", message)
+
+        message = self._prefill(napari.layers.Image(image, scale=(0.025, 0.005, 0.005), units="um"))
+        self.assertEqual(self.widget._get_voxel_size(3, return_as_list=False), {"z": 25.0, "y": 5.0, "x": 5.0})
+        self.assertIn("layer scale", message)
+
+        message = self._prefill(napari.layers.Image(image))
+        self.assertIsNone(self.widget._get_voxel_size(3))
+        self.assertIn("Please enter", message)
+
+        self.widget.voxel_size_xy.setValue(2.0)
+        self.assertEqual(self.widget._get_voxel_size(3), [2.0, 2.0, 2.0])
+        self.widget.voxel_size_isotropic.setChecked(False)
+        self.widget.voxel_size_z.setValue(8.0)
+        self.assertEqual(self.widget._get_voxel_size(3), [8.0, 2.0, 2.0])
 
 
 class TestSelectedPostprocessingParameters(unittest.TestCase):

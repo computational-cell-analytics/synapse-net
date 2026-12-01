@@ -30,6 +30,25 @@ class _SilencePrint:
         sys.stdout = self._original_stdout
 
 
+def _get_layer_voxel_size(layer):
+    """Return the voxel size in nm of a layer and where it was found, or (None, None).
+
+    The voxel size is read from ``layer.metadata["voxel_size"]`` (set by the SynapseNet reader), or else
+    from ``layer.scale`` if the layer has a physical length unit.
+    """
+    axes = "zyx" if layer.ndim == 3 else "yx"
+    voxel_size = layer.metadata.get("voxel_size")
+    if voxel_size and all(voxel_size.get(ax, 0) > 0 for ax in axes):
+        return {ax: float(voxel_size[ax]) for ax in axes}, "file metadata"
+    if layer.ndim not in (2, 3):
+        return None, None
+    try:
+        sizes = [(scale * unit).to("nm").magnitude for scale, unit in zip(layer.scale, layer.units)]
+    except Exception:  # The unit is not a length, e.g. the default 'pixel'.
+        return None, None
+    return dict(zip(axes, sizes)), "layer scale"
+
+
 class BaseWidget(QWidget):
     def __init__(self):
         super().__init__()
@@ -94,6 +113,7 @@ class BaseWidget(QWidget):
         if given, otherwise the first layer (QComboBox default).
         """
         previous = selector.currentText()
+        selector.blockSignals(True)
         selector.clear()
         image_layers = [layer.name for layer in self.viewer.layers if isinstance(layer, layer_filter)]
         selector.addItems(image_layers)
@@ -104,6 +124,9 @@ class BaseWidget(QWidget):
             match = next((name for name in image_layers if needle in name.lower()), None)
             if match is not None:
                 selector.setCurrentText(match)
+        selector.blockSignals(False)
+        if selector.currentText() != previous:
+            selector.currentTextChanged.emit(selector.currentText())
 
     @contextmanager
     def _computing(self, button, busy_text, idle_text, message):
@@ -351,20 +374,88 @@ class BaseWidget(QWidget):
             # Handle the case where the selected path is not a file
             print("Invalid file selected. Please try again.")
 
-    def _handle_resolution(self, metadata, voxel_size_param, ndim, return_as_list=True):
-        # Get the resolution / voxel size from the layer metadata if available.
-        resolution = metadata.get("voxel_size", None)
+    def _create_voxel_size_param(self, selector_name):
+        """Create the voxel size input (in nm), pre-filled from the layer chosen in ``selector_name``.
 
-        # If user input was given then override resolution from metadata.
+        The input has one field for xy and one for z. If 'isotropic' is checked, z follows xy.
+        Where the voxel size was read from is reported as a notification and printed to the terminal.
+        Returns the layout with the input.
+        """
+        def spinbox():
+            box = QtWidgets.QDoubleSpinBox()
+            box.setRange(0.0, 10000.0)
+            box.setDecimals(3)
+            box.setSingleStep(0.1)
+            box.setSpecialValueText("not set")
+            return box
+
+        self.voxel_size_xy, self.voxel_size_z = spinbox(), spinbox()
+        self.voxel_size_isotropic = QCheckBox("isotropic")
+        self.voxel_size_isotropic.setChecked(True)
+        self.voxel_size_z.setEnabled(False)
+        self._voxel_size_z_label = QLabel("voxel_size_z (nm)")
+
+        def on_isotropic(checked):
+            self.voxel_size_z.setEnabled(not checked)
+            if checked:
+                self.voxel_size_z.setValue(self.voxel_size_xy.value())
+
+        def on_xy_changed(value):
+            if self.voxel_size_isotropic.isChecked():
+                self.voxel_size_z.setValue(value)
+
+        self.voxel_size_isotropic.toggled.connect(on_isotropic)
+        self.voxel_size_xy.valueChanged.connect(on_xy_changed)
+
+        layout = QtWidgets.QGridLayout()
+        layout.addWidget(QLabel("voxel_size_xy (nm)"), 0, 0)
+        layout.addWidget(self._voxel_size_z_label, 0, 1)
+        layout.addWidget(self.voxel_size_xy, 1, 0)
+        layout.addWidget(self.voxel_size_z, 1, 1)
+        layout.addWidget(self.voxel_size_isotropic, 1, 2)
+
+        combobox = self.layer_selectors[selector_name].layout().itemAt(1).widget()
+        combobox.currentTextChanged.connect(lambda _: self._prefill_voxel_size(selector_name))
+        self._prefill_voxel_size(selector_name)
+        return layout
+
+    def _prefill_voxel_size(self, selector_name):
+        layer = self._get_layer_selector_layer(selector_name)
+        if layer is None:
+            return
+        is_3d = layer.ndim == 3
+        for w in (self._voxel_size_z_label, self.voxel_size_z, self.voxel_size_isotropic):
+            w.setVisible(is_3d)
+
+        voxel_size, source = _get_layer_voxel_size(layer)
+        if voxel_size is None:
+            xy, z = 0.0, 0.0
+            message = f"No voxel size found for '{layer.name}'. Please enter it in the advanced settings."
+        else:
+            xy, z = voxel_size["x"], voxel_size.get("z", 0.0)
+            values = ", ".join(f"{ax}: {voxel_size[ax]:g}" for ax in ("zyx" if is_3d else "yx"))
+            message = f"Voxel size of '{layer.name}' read from the {source}: {values} nm."
+            if not np.isclose(voxel_size["x"], voxel_size["y"]):
+                message += " x and y differ, using x for both."
+
+        self.voxel_size_isotropic.setChecked(not is_3d or bool(np.isclose(xy, z)))
+        self.voxel_size_xy.setValue(xy)
+        self.voxel_size_z.setValue(z)
+        print(f"INFO: {message}")
+        show_info(f"INFO: {message}")
+
+    def _get_voxel_size(self, ndim, return_as_list=True):
+        """Return the voxel size from the input fields, or None if it is not set.
+
+        Returns a list in zyx (or yx) order if ``return_as_list``, otherwise a dict keyed by axis name.
+        """
         axes = "zyx" if ndim == 3 else "yx"
-        if voxel_size_param.value() != 0.0:  # Changed from default.
-            resolution = {ax: voxel_size_param.value() for ax in axes}
-
-        if resolution is not None and return_as_list:
-            resolution = [resolution[ax] for ax in axes]
-            assert len(resolution) == ndim
-
-        return resolution
+        voxel_size = {"x": self.voxel_size_xy.value(), "y": self.voxel_size_xy.value(), "z": self.voxel_size_z.value()}
+        if any(voxel_size[ax] == 0.0 for ax in axes):
+            return None
+        if return_as_list:
+            return [voxel_size[ax] for ax in axes]
+        return {ax: voxel_size[ax] for ax in axes}
 
     def _save_table(self, save_path, data):
         ext = os.path.splitext(save_path)[1]

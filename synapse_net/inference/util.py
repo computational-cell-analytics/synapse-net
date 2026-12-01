@@ -7,7 +7,6 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import imageio.v3 as imageio
 import elf.parallel as parallel
-import mrcfile
 import numpy as np
 import torch
 import torch_em
@@ -23,6 +22,8 @@ from torch_em.model.unet import Decoder
 from torch_em.model.unetr import UNETRBase
 from torch_em.util.prediction import predict_with_halo_pipelined
 from tqdm import tqdm
+
+from ..file_utils import read_ome_zarr_scale_levels, read_voxel_size
 
 
 #
@@ -64,9 +65,13 @@ class _Scaler:
         if is_segmentation:
             input_volume = rescale(
                 input_volume, self.scale, preserve_range=True, order=0, anti_aliasing=False,
-            ).astype(input_volume.dtype)
+            ).astype(input_volume.dtype, copy=False)
         else:
-            input_volume = rescale(input_volume, self.scale, preserve_range=True).astype(input_volume.dtype)
+            # Interpolate in float32: skimage would otherwise use float64, which needs twice the memory.
+            dtype = input_volume.dtype
+            input_volume = rescale(
+                input_volume.astype("float32", copy=False), self.scale, preserve_range=True
+            ).astype(dtype, copy=False)
 
         if self.verbose:
             print("Rescaled volume from", self._original_shape, "to", input_volume.shape, "in", time.time() - t0, "s")
@@ -84,14 +89,77 @@ class _Scaler:
             out_shape = (output.shape[0],) + out_shape
 
         if is_segmentation:
-            output = resize(output, out_shape, preserve_range=True, order=0, anti_aliasing=False).astype(output.dtype)
+            output = _resize_labels(output, out_shape)
         else:
-            output = resize(output, out_shape, preserve_range=True).astype(output.dtype)
+            dtype = output.dtype
+            output = resize(
+                output.astype("float32", copy=False), out_shape, preserve_range=True
+            ).astype(dtype, copy=False)
 
         if self.verbose:
             print("Resized prediction back to original shape", output.shape, "in", time.time() - t0, "s")
 
         return output
+
+
+def _resize_labels(labels, shape):
+    return resize(labels, shape, preserve_range=True, order=0, anti_aliasing=False).astype(labels.dtype, copy=False)
+
+
+def select_scale_level(
+    level_scales: List[Dict[str, float]], voxel_size: Dict[str, float], model_resolution: Dict[str, float],
+) -> Tuple[int, Dict[str, float]]:
+    """Select the level of an image pyramid whose voxel size is closest to the training resolution of a model.
+
+    The distance of a level is the sum over the axes of the model of the absolute log ratio between its voxel size
+    and the training resolution. If two levels are equally close the finer one is selected.
+
+    Args:
+        level_scales: The scale of each level, from fine to coarse, as mapping of axis to scale (in any unit).
+        voxel_size: The voxel size of the first level in nm.
+        model_resolution: The training resolution of the model in nm.
+
+    Returns:
+        The index of the selected level.
+        The voxel size of the selected level in nm.
+    """
+    voxel_sizes = [
+        {ax: vs * scale[ax] / level_scales[0][ax] for ax, vs in voxel_size.items()} for scale in level_scales
+    ]
+    distances = [sum(abs(np.log(vs[ax] / res)) for ax, res in model_resolution.items()) for vs in voxel_sizes]
+    level = int(np.argmin(distances))
+    return level, voxel_sizes[level]
+
+
+def _select_ome_zarr_level(path, model_resolution, voxel_size):
+    """Select the scale level of an OME-Zarr that is closest to the model resolution (in nm, keyed by axis).
+
+    Returns the level, its voxel size, the shape of the first level and a message about the selection.
+    If the path is not a multiscale OME-Zarr or the voxel size is unknown, the first level is used without a message.
+    """
+    axes = "".join(model_resolution)
+    if not os.path.isdir(path):
+        return 0, voxel_size, None, None
+    try:
+        levels = read_ome_zarr_scale_levels(path)
+        if voxel_size is None:
+            voxel_size = read_voxel_size(path)
+    except Exception:
+        return 0, voxel_size, None, None
+    if len(levels) == 1 or voxel_size is None or any(voxel_size.get(ax, 0) <= 0 for ax in axes):
+        return 0, voxel_size, None, None
+
+    level, level_voxel_size = select_scale_level([lv["scale"] for lv in levels], voxel_size, model_resolution)
+    message = (
+        f"Segmenting scale level '{levels[level]['path']}' of {path} (voxel size {_format_voxel_size(level_voxel_size)}"
+        f" nm), which is the closest to the training voxel size of the model ({_format_voxel_size(model_resolution)}"
+        " nm)." + (" The segmentation is resized to the full resolution." if level > 0 else "")
+    )
+    return level, level_voxel_size, levels[0]["shape"], message
+
+
+def _format_voxel_size(voxel_size):
+    return ", ".join(f"{ax}: {voxel_size[ax]:g}" for ax in "zyx" if ax in voxel_size)
 
 
 # TODO: use max_size directly once scikit-image>=0.26 is required.
@@ -332,7 +400,7 @@ def _get_file_paths(input_path, ext=".mrc"):
     if not os.path.exists(input_path):
         raise Exception(f"Input path not found {input_path}")
 
-    if os.path.isfile(input_path):
+    if os.path.isfile(input_path) or input_path.rstrip(os.sep).endswith(ext):
         input_files = [input_path]
         input_root = None
     else:
@@ -342,7 +410,7 @@ def _get_file_paths(input_path, ext=".mrc"):
     return input_files, input_root
 
 
-def _load_input(img_path, extra_files, i):
+def _load_input(img_path, extra_files, i, scale_level=0):
     # Load the input data.
     if os.path.splitext(img_path)[-1] == ".tif":
         input_volume = imageio.imread(img_path)
@@ -351,7 +419,9 @@ def _load_input(img_path, extra_files, i):
         with open_file(img_path, "r") as f:
             # Try to automatically derive the key with the raw data.
             keys = list(f.keys())
-            if len(keys) == 1:
+            if "multiscales" in f.attrs:  # OME-Zarr: use the selected scale level.
+                key = f.attrs["multiscales"][0]["datasets"][scale_level]["path"]
+            elif len(keys) == 1:
                 key = keys[0]
             elif "data" in keys:
                 key = "data"
@@ -363,36 +433,31 @@ def _load_input(img_path, extra_files, i):
     # For now we assume this is always tif.
     if extra_files is not None:
         extra_input = imageio.imread(extra_files[i])
+        if scale_level > 0:
+            extra_input = _resize_labels(extra_input, input_volume.shape)
         assert extra_input.shape == input_volume.shape
         input_volume = np.stack([input_volume, extra_input], axis=0)
 
     return input_volume
 
 
-def _derive_scale(img_path, model_resolution):
-    try:
-        with mrcfile.open(img_path, "r") as f:
-            voxel_size = f.voxel_size
-            if len(model_resolution) == 2:
-                voxel_size = [voxel_size.y, voxel_size.x]
-            else:
-                voxel_size = [voxel_size.z, voxel_size.y, voxel_size.x]
+def _derive_scale(img_path, model_resolution, voxel_size=None):
+    axes = "yx" if len(model_resolution) == 2 else "zyx"
+    if voxel_size is None:
+        try:
+            voxel_size = read_voxel_size(img_path)
+        except Exception:
+            voxel_size = None
 
-        assert len(voxel_size) == len(model_resolution)
-        # The voxel size is given in Angstrom and we need to translate it to nanometer.
-        voxel_size = [vsize / 10 for vsize in voxel_size]
-
-        # Compute the correct scale factor.
-        scale = tuple(vsize / res for vsize, res in zip(voxel_size, model_resolution))
-        print("Rescaling the data at", img_path, "by", scale, "to match the training voxel size", model_resolution)
-
-    except Exception:
+    if voxel_size is None or any(voxel_size.get(ax, 0) <= 0 for ax in axes):
         warnings.warn(
             f"The voxel size could not be read from the data for {img_path}. "
-            "This data will not be scaled for prediction."
+            "This data will not be scaled for prediction. Pass the voxel size explicitly to fix this."
         )
-        scale = None
+        return None
 
+    scale = tuple(float(voxel_size[ax]) / res for ax, res in zip(axes, model_resolution))
+    print("Rescaling the data at", img_path, "by", scale, "to match the training voxel size", model_resolution)
     return scale
 
 
@@ -409,6 +474,7 @@ def inference_helper(
     output_key: Optional[str] = None,
     model_resolution: Optional[Tuple[float, float, float]] = None,
     scale: Optional[Tuple[float, float, float]] = None,
+    voxel_size: Optional[Dict[str, float]] = None,
     allocate_output: bool = False,
 ) -> None:
     """Helper function to run segmentation for mrc files.
@@ -432,6 +498,8 @@ def inference_helper(
         model_resolution: The resolution / voxel size to which the inputs should be scaled for prediction.
             If given, the scaling factor will automatically be determined based on the voxel_size of the input data.
         scale: Fixed factor for scaling the model inputs. Cannot be passed together with 'model_resolution'.
+        voxel_size: The voxel size of the inputs in nm, keyed by axis name. If given, it is used together with
+            'model_resolution' instead of the voxel size read from each input file.
         allocate_output: Whether to allocate the output for the segmentation function.
     """
     if (scale is not None) and (model_resolution is not None):
@@ -481,11 +549,22 @@ def inference_helper(
                     if output_key in f:
                         continue
 
+        # For an OME-Zarr we segment the scale level that is closest to the model resolution.
+        scale_level, this_voxel_size, full_shape = 0, voxel_size, None
+        if scale is None and model_resolution is not None:
+            scale_level, this_voxel_size, full_shape, message = _select_ome_zarr_level(
+                img_path, dict(zip("yx" if len(model_resolution) == 2 else "zyx", model_resolution)), voxel_size
+            )
+            if message:
+                print(message)
+
         # Load the input volume. If we have extra_files then this concatenates the
         # data across a new first axis (= channel axis).
-        input_volume = _load_input(img_path, extra_files, i)
+        input_volume = _load_input(img_path, extra_files, i, scale_level)
         # Load the mask (if given).
         mask = None if mask_files is None else imageio.imread(mask_files[i])
+        if mask is not None and scale_level > 0:
+            mask = _resize_labels(mask, input_volume.shape[-mask.ndim:])
 
         # Determine the scale factor:
         # If the neither the 'scale' nor 'model_resolution' arguments were passed then set it to None.
@@ -495,7 +574,7 @@ def inference_helper(
             this_scale = scale
         else:   # Otherwise 'model_resolution' was passed, use it to derive the scaling from the data
             assert model_resolution is not None
-            this_scale = _derive_scale(img_path, model_resolution)
+            this_scale = _derive_scale(img_path, model_resolution, this_voxel_size)
 
         # Run the segmentation.
         if allocate_output:
@@ -503,6 +582,8 @@ def inference_helper(
             segmentation_function(input_volume, output=segmentation, mask=mask, scale=this_scale)
         else:
             segmentation = segmentation_function(input_volume, mask=mask, scale=this_scale)
+        if scale_level > 0:
+            segmentation = _resize_labels(segmentation, full_shape)
 
         # Write the result to tif or h5.
         os.makedirs(os.path.split(output_path)[0], exist_ok=True)

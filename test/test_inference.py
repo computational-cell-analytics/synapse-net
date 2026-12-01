@@ -142,6 +142,70 @@ class TestInference(unittest.TestCase):
         self.assertTrue(np.allclose(pred_fp32, pred_bf16, atol=0.05))
 
 
+class TestScaler(unittest.TestCase):
+    def test_round_trip_keeps_dtype_shape_and_labels(self):
+        import numpy as np
+        from synapse_net.inference.util import _Scaler
+
+        scaler = _Scaler([0.5, 0.5, 0.5], verbose=False)
+        image = np.random.randint(-128, 127, size=(16, 32, 32)).astype("int8")
+        small = scaler.scale_input(image)
+        self.assertEqual((small.shape, small.dtype), ((8, 16, 16), np.dtype("int8")))
+
+        labels = np.zeros((8, 16, 16), dtype="uint64")
+        labels[2:6, 4:12, 4:12] = 7
+        restored = scaler.rescale_output(labels, is_segmentation=True)
+        self.assertEqual((restored.shape, restored.dtype), ((16, 32, 32), np.dtype("uint64")))
+        self.assertEqual(set(np.unique(restored)), {0, 7})
+
+        pred = np.random.rand(2, 8, 16, 16).astype("float32")
+        self.assertEqual(scaler.rescale_output(pred, is_segmentation=False).shape, (2, 16, 32, 32))
+
+
+class TestScaleLevelSelection(unittest.TestCase):
+    def test_select_scale_level(self):
+        from synapse_net.inference.util import select_scale_level
+
+        # FIB-SEM pyramid in micrometer: 25/5/5 nm, 50/10/10 nm, 100/20/20 nm.
+        scales = [{"z": 0.025 * f, "y": 0.005 * f, "x": 0.005 * f} for f in (1, 2, 4)]
+        voxel_size = {"z": 25.0, "y": 5.0, "x": 5.0}
+        self.assertEqual(select_scale_level(scales, voxel_size, {"z": 25.0, "y": 5.0, "x": 5.0})[0], 0)
+        level, level_voxel_size = select_scale_level(scales, voxel_size, {"z": 50.0, "y": 9.0, "x": 9.0})
+        self.assertEqual(level, 1)
+        self.assertEqual(level_voxel_size, {"z": 50.0, "y": 10.0, "x": 10.0})
+        self.assertEqual(select_scale_level(scales, voxel_size, {"y": 30.0, "x": 30.0})[0], 2)
+
+    def test_inference_helper_segments_closest_level(self):
+        import numpy as np
+        import zarr
+        from synapse_net.inference.util import inference_helper
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "data.ome.zarr")
+            g = zarr.open_group(path, mode="w")
+            g.create_array("s0", data=np.random.rand(8, 32, 32).astype("float32"))
+            g.create_array("s1", data=np.random.rand(4, 16, 16).astype("float32"))
+            axes = [{"name": ax, "type": "space", "unit": "nanometer"} for ax in "zyx"]
+            datasets = [
+                {"path": f"s{i}", "coordinateTransformations": [{"type": "scale", "scale": [2.0 * 2**i] * 3}]}
+                for i in range(2)
+            ]
+            g.attrs["multiscales"] = [{"version": "0.4", "axes": axes, "datasets": datasets}]
+
+            calls = []
+
+            def segment(image, mask=None, scale=None):
+                calls.append((image.shape, scale))
+                return np.ones(image.shape, dtype="uint32")
+
+            inference_helper(
+                path, os.path.join(tmp, "out"), segment, data_ext=".zarr", model_resolution=(4.0, 4.0, 4.0)
+            )
+            self.assertEqual(calls, [((4, 16, 16), (1.0, 1.0, 1.0))])
+            seg = imageio.imread(os.path.join(tmp, "out", "data.ome_prediction.tif"))
+            self.assertEqual(seg.shape, (8, 32, 32))
+
+
 class TestTiling(unittest.TestCase):
     patch_shape = {"z": 32, "y": 256, "x": 256}
 

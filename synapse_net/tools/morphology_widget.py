@@ -80,9 +80,9 @@ class MorphologyWidget(BaseWidget):
             show_info("INFO: Please choose an image.")
             return
 
-        # Get the resolution / voxel size.
-        metadata = self._get_layer_selector_data(self.image_selector_name, return_metadata=True)
-        resolution = self._handle_resolution(metadata, self.voxel_size_param, segmentation.ndim)
+        resolution = self._get_voxel_size(segmentation.ndim)
+        if resolution is None:
+            show_info("INFO: No voxel size given, the measurements are in pixels.")
 
         # Compute the mophology parameter.
         props = regionprops(label_image=segmentation, intensity_image=image)
@@ -106,8 +106,9 @@ class MorphologyWidget(BaseWidget):
         if segmentation is None:
             show_info("INFO: Please choose a segmentation.")
             return
-        metadata = self._get_layer_selector_data(self.image_selector_name, return_metadata=True) or {}
-        resolution = self._handle_resolution(metadata, self.voxel_size_param, segmentation.ndim)
+        resolution = self._get_voxel_size(segmentation.ndim)
+        if resolution is None:
+            show_info("INFO: No voxel size given, the measurements are in pixels.")
         layer = self._get_layer_selector_layer(self.image_selector_name1)
         morphology = compute_object_morphology(object_=segmentation, structure_name=layer.name, resolution=resolution)
 
@@ -120,11 +121,7 @@ class MorphologyWidget(BaseWidget):
 
         self.save_path, layout = self._add_path_param(name="Save Table", select_type="file", value="")
         setting_values.layout().addLayout(layout)
-
-        self.voxel_size_param, layout = self._add_float_param(
-            "voxel_size", 0.0, min_val=0.0, max_val=100.0,
-        )
-        setting_values.layout().addLayout(layout)
+        setting_values.layout().addLayout(self._create_voxel_size_param(self.image_selector_name))
 
         settings = self._make_collapsible(widget=setting_values, title="Advanced Settings")
         return settings

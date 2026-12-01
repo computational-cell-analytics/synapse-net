@@ -52,7 +52,8 @@ contributions:
       - '*.mrc'
       - '*.rec'
       - '*.h5'
-      accepts_directories: false
+      - '*.zarr'
+      accepts_directories: true
 
   widgets:
     - command: synapse_net.segment

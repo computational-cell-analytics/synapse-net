@@ -18,11 +18,12 @@ from ..inference.inference import (
     compute_scale_from_voxel_size,
     get_model,
     get_model_training_patch_shape,
+    get_model_training_resolution,
     get_segmentation_function,
     run_segmentation,
 )
 from ..inference.mitochondria import segment_mitochondria, segment_mitochondria_fibsem
-from ..inference.util import get_default_tiling, get_device
+from ..inference.util import _load_input, _resize_labels, _select_ome_zarr_level, get_default_tiling, get_device
 from ..inference.vesicles import VESICLE_SEGMENTATION_MODES, segment_vesicles
 
 
@@ -289,9 +290,8 @@ class SegmentationWidget(BaseWidget):
 
         device = get_device(self.device_dropdown.currentText())
 
-        # Get the image data.
-        image = self._get_layer_selector_data(self.image_selector_name)
-        if image is None:
+        image_layer = self._get_layer_selector_layer(self.image_selector_name)
+        if image_layer is None:
             show_info("INFO: Please choose an image.")
             return
 
@@ -315,14 +315,34 @@ class SegmentationWidget(BaseWidget):
             tiling = _get_current_tiling(self.tiling, model_type)
 
             # Get the voxel size.
-            metadata = self._get_layer_selector_data(self.image_selector_name, return_metadata=True)
-            voxel_size = self._handle_resolution(metadata, self.voxel_size_param, image.ndim, return_as_list=False)
+            voxel_size = self._get_voxel_size(image_layer.data.ndim, return_as_list=False)
+            metadata = dict(image_layer.metadata)
+            if voxel_size:
+                metadata["voxel_size"] = voxel_size
+            elif rescale_input:
+                show_info("INFO: No voxel size given, the image is segmented without rescaling.")
+
+            # For an OME-Zarr we segment the scale level that is closest to the training voxel size of the model.
+            level, level_voxel_size = 0, voxel_size
+            if voxel_size and rescale_input:
+                level, level_voxel_size, full_shape, message = _select_ome_zarr_level(
+                    image_layer.metadata.get("file_path", ""), get_model_training_resolution(model_type), voxel_size
+                )
+                if full_shape is not None and tuple(full_shape) != image_layer.data.shape:
+                    level, level_voxel_size = 0, voxel_size
+                elif message:
+                    print(f"INFO: {message}")
+                    show_info(f"INFO: {message}")
+            if level > 0:
+                image = _load_input(image_layer.metadata["file_path"], None, 0, scale_level=level)
+            else:
+                image = self._get_layer_selector_data(self.image_selector_name)
 
             # Determine the scaling based on the voxel size.
             scale = None
             if voxel_size and rescale_input:
                 # Calculate scale so voxel_size is the same as in training.
-                scale = compute_scale_from_voxel_size(voxel_size, model_type)
+                scale = compute_scale_from_voxel_size(level_voxel_size, model_type)
                 scale_info = list(map(lambda x: np.round(x, 2), scale))
                 show_info(f"INFO: Rescaled the image by {scale_info} to optimize for the selected model.")
 
@@ -330,7 +350,7 @@ class SegmentationWidget(BaseWidget):
             # For these models we read out the 'Extra Segmentation' widget.
             if model_type == "ribbon":  # Currently only the ribbon model needs the extra seg.
                 extra_seg = self._get_layer_selector_data(self.extra_seg_selector_name)
-                resolution = tuple(voxel_size[ax] for ax in "zyx")
+                resolution = tuple(level_voxel_size[ax] for ax in "zyx")
                 kwargs = {"extra_segmentation": extra_seg, "resolution": resolution}
             elif "cristae" in model_type:  # Cristae model expects 2 3D volumes
                 kwargs = {
@@ -340,17 +360,28 @@ class SegmentationWidget(BaseWidget):
                 }
             else:
                 kwargs = {}
+            if level > 0 and kwargs.get("extra_segmentation") is not None:
+                kwargs["extra_segmentation"] = _resize_labels(kwargs["extra_segmentation"], image.shape)
             kwargs.update(self._get_postprocessing_kwargs())
             segmentation = run_segmentation(
                 image, model=model, model_type=model_type, tiling=tiling, scale=scale, **kwargs
             )
+            if level > 0:
+                shape = image_layer.data.shape
+                if isinstance(segmentation, dict):
+                    segmentation = {name: _resize_labels(seg, shape) for name, seg in segmentation.items()}
+                else:
+                    segmentation = _resize_labels(segmentation, shape)
 
-            # Add the segmentation layer(s).
+            # Add the segmentation layer(s), with the same transform as the image so that they overlay.
+            layer_kwargs = dict(
+                metadata=metadata, scale=image_layer.scale, translate=image_layer.translate, units=image_layer.units
+            )
             if isinstance(segmentation, dict):
                 for name, seg in segmentation.items():
-                    self.viewer.add_labels(seg, name=name, metadata=metadata)
+                    self.viewer.add_labels(seg, name=name, **layer_kwargs)
             else:
-                self.viewer.add_labels(segmentation, name=structure, metadata=metadata)
+                self.viewer.add_labels(segmentation, name=structure, **layer_kwargs)
 
         show_info(f"INFO: Segmentation of {structure} added to layers.")
 
@@ -381,11 +412,7 @@ class SegmentationWidget(BaseWidget):
         )
         setting_values.layout().addLayout(layout)
 
-        # Read voxel size from layer metadata.
-        self.voxel_size_param, layout = self._add_float_param(
-            "voxel_size", 0.0, min_val=0.0, max_val=100.0,
-        )
-        setting_values.layout().addLayout(layout)
+        setting_values.layout().addLayout(self._create_voxel_size_param(self.image_selector_name))
 
         self.checkpoint_param, layout = self._add_string_param(
             name="checkpoint", value="", title="Load Custom Model",
