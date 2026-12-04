@@ -65,18 +65,24 @@ def write_segmentation_to_imod(
     if isinstance(segmentation, str):
         segmentation = _load_segmentation(segmentation, segmentation_key)
 
+    # Read the voxel size and origin information from the mrc file.
+    assert os.path.exists(mrc_path)
+    with mrcfile.open(mrc_path, mode="r", header_only=True) as f:
+        voxel_size = f.voxel_size
+        nx, ny, nz = f.header.nxstart, f.header.nystart, f.header.nzstart
+        origin = f.header.origin
+        mrc_shape = (int(f.header.nz), int(f.header.ny), int(f.header.nx))
+    if segmentation.shape != mrc_shape:
+        raise ValueError(
+            f"The segmentation shape {segmentation.shape} does not match the shape {mrc_shape} of {mrc_path}. "
+            "The segmentation must be computed on the same (uncropped) volume it is exported for."
+        )
+
     # Binarize the segmentation and flip its axes to match the IMOD axis convention.
     if separate_instances:
         segmentation = _separate_instances(segmentation)
     segmentation = (segmentation > 0).astype("uint8")
     segmentation = np.flip(segmentation, axis=1)
-
-    # Read the voxel size and origin information from the mrc file.
-    assert os.path.exists(mrc_path)
-    with mrcfile.open(mrc_path, mode="r") as f:
-        voxel_size = f.voxel_size
-        nx, ny, nz = f.header.nxstart, f.header.nystart, f.header.nzstart
-        origin = f.header.origin
 
     # Write the input for imodauto to a temporary mrc file.
     with tempfile.NamedTemporaryFile(suffix=".mrc") as f:
