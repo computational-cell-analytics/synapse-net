@@ -41,6 +41,36 @@ class TestFileUtils(unittest.TestCase):
         self.assertTrue(np.isclose(voxel_size["y"], resolution))
         self.assertTrue(np.isclose(voxel_size["z"], resolution))
 
+    def test_read_ome_zarr_units(self):
+        import tempfile
+        import zarr
+        from synapse_net.file_utils import read_ome_zarr, read_voxel_size
+
+        def write(path, unit, global_scale=None):
+            f = zarr.open_group(path, mode="w", zarr_format=2)
+            f.create_array("s0", data=np.zeros((2, 4, 4), dtype="uint8"))
+            axes = [{"name": ax, "type": "space", **({"unit": unit} if unit else {})} for ax in "zyx"]
+            multiscales = {"axes": axes, "datasets": [
+                {"path": "s0", "coordinateTransformations": [{"type": "scale", "scale": [0.025, 0.005, 0.005]}]}
+            ]}
+            if global_scale:
+                multiscales["coordinateTransformations"] = [{"type": "scale", "scale": global_scale}]
+            f.attrs["multiscales"] = [multiscales]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = f"{tmp}/um.ome.zarr"
+            write(path, "micrometer")
+            data, voxel_size = read_ome_zarr(path)
+            self.assertEqual(data.shape, (2, 4, 4))
+            self.assertEqual(voxel_size, {"z": 25.0, "y": 5.0, "x": 5.0})
+
+            write(path, "nanometer", global_scale=[1000.0, 1000.0, 1000.0])
+            self.assertEqual(read_voxel_size(path), {"z": 25.0, "y": 5.0, "x": 5.0})
+
+            write(path, None)
+            with self.assertWarns(UserWarning):
+                self.assertIsNone(read_voxel_size(path))
+
 
 if __name__ == "__main__":
     unittest.main()

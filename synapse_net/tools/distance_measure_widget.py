@@ -68,9 +68,9 @@ class DistanceMeasureWidget(BaseWidget):
         segmentation = self._get_layer_selector_data(self.image_selector_name1)
         object_data = self._get_layer_selector_data(self.image_selector_name2)
 
-        # Get the resolution / voxel size.
-        metadata = self._get_layer_selector_data(self.image_selector_name1, return_metadata=True)
-        resolution = self._handle_resolution(metadata, self.voxel_size_param, segmentation.ndim)
+        resolution = self._get_voxel_size(segmentation.ndim)
+        if resolution is None:
+            show_info("INFO: No voxel size given, the measurements are in pixels.")
 
         (distances,
          endpoints1,
@@ -95,8 +95,9 @@ class DistanceMeasureWidget(BaseWidget):
             show_info("Please choose a segmentation.")
             return
 
-        metadata = self._get_layer_selector_data(self.image_selector_name1, return_metadata=True)
-        resolution = self._handle_resolution(metadata, self.voxel_size_param, segmentation.ndim)
+        resolution = self._get_voxel_size(segmentation.ndim)
+        if resolution is None:
+            show_info("INFO: No voxel size given, the measurements are in pixels.")
 
         (distances,
          endpoints1,
@@ -119,11 +120,7 @@ class DistanceMeasureWidget(BaseWidget):
 
         self.save_path, layout = self._add_path_param(name="Save Table", select_type="file", value="")
         setting_values.layout().addLayout(layout)
-
-        self.voxel_size_param, layout = self._add_float_param(
-            "voxel_size", 0.0, min_val=0.0, max_val=100.0,
-        )
-        setting_values.layout().addLayout(layout)
+        setting_values.layout().addLayout(self._create_voxel_size_param(self.image_selector_name1))
 
         settings = self._make_collapsible(widget=setting_values, title="Advanced Settings")
         return settings

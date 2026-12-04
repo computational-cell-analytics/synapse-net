@@ -11,6 +11,17 @@ import mrcfile
 from synapse_net.sample_data import get_sample_data
 
 
+class TestParseVoxelSize(unittest.TestCase):
+    def test_parse_voxel_size(self):
+        from synapse_net.tools.cli import _parse_voxel_size
+
+        self.assertIsNone(_parse_voxel_size(None))
+        self.assertEqual(_parse_voxel_size([5.0]), {"z": 5.0, "y": 5.0, "x": 5.0})
+        self.assertEqual(_parse_voxel_size([25.0, 5.0, 5.0]), {"z": 25.0, "y": 5.0, "x": 5.0})
+        with self.assertRaises(ValueError):
+            _parse_voxel_size([5.0, 5.0])
+
+
 @unittest.skipIf(platform.system() == "Windows", "CLI does not work on Windows")
 class TestCLI(unittest.TestCase):
     tmp_dir = "tmp"

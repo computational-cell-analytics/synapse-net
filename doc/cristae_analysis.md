@@ -14,7 +14,9 @@ physical units (nm / nm² / nm³) using the voxel size.
 - **Crista Mask** (Labels layer) — binary crista segmentation.
 - **Mito Segmentation** (Labels layer) — instance‑labelled mitochondria (0 = background).
 - **Advanced settings:**
-  - `voxel_size` (nm; `0` = auto‑detect from the layer metadata).
+  - `voxel_size` (nm) — pre‑filled from the crista layer (file metadata or a physical layer scale); a
+    notification says where it was read from, or asks you to enter it. Untick `isotropic` to enter a
+    different z voxel size.
   - `mm_thickness` — membrane shell thickness (nm, default 8).
   - `border_gap` — distance from volume faces where membrane is suppressed (nm; `0` = use `mm_thickness`).
     Skeleton-mode junctions are suppressed in the same zone (§4b), so on a thin volume this knob can
@@ -47,7 +49,7 @@ physical units (nm / nm² / nm³) using the voxel size.
 
 ## Pipeline (widget `on_run`)
 
-1. Read the crista + mito arrays and resolve the voxel size (metadata or the spin‑box).
+1. Read the crista + mito arrays and resolve the voxel size (the voxel size fields).
 2. Read the source layer's `scale`/`translate` so result layers overlay the raw data correctly.
 3. **Approximate the mitochondrial membrane** (`approximate_membrane`).
 4. **Compute per‑mitochondrion statistics** (`compute_mito_crista_statistics`) → a pandas DataFrame.
@@ -77,7 +79,7 @@ different keys.
 | `--output_path` / `-o` | required | Output directory for the result table(s). |
 | `--crista_key` | — | HDF5 dataset key for the crista segmentation (omit → tif). |
 | `--mito_key` | — | HDF5 dataset key for the mito segmentation (omit → tif). |
-| `--voxel_size` | — | Voxel size in **nm**, applied to all inputs. |
+| `--voxel_size` | — | Voxel size in **nm**, applied to all inputs: one value (isotropic) or three (`z y x`). |
 | `--tomogram_path` | — | Raw tomogram (mrc/rec), file or directory, used to read the voxel size when `--voxel_size` is omitted. |
 | `--membrane_thickness` | `8.0` | Membrane shell thickness (nm). |
 | `--border_gap` | thickness | Distance from volume faces where the membrane is suppressed (nm). Skeleton-mode junctions are suppressed in the same zone. |

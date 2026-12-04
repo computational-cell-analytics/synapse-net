@@ -1,3 +1,4 @@
+import os
 import shutil
 import tempfile
 from subprocess import run
@@ -37,9 +38,9 @@ def get_label_names(
 
     label_names, label_types, label_counts = {}, {}, {}
 
-    with tempfile.NamedTemporaryFile() as f:
-        tmp_path = f.name
-        run([cmd, "-f", tmp_path, imod_path])
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "info.txt")
+        run([cmd, "-f", tmp_path, imod_path], check=True)
 
         object_id = None
         with open(tmp_path) as f:
@@ -118,15 +119,15 @@ def export_segmentation(
     cmd_path = shutil.which(cmd)
     assert cmd_path is not None, f"Could not find the {cmd} imod command."
 
-    with tempfile.NamedTemporaryFile() as f:
-        tmp_path = f.name
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "mask.mrc")
 
         if object_id is None:
             cmd = [cmd, "-ma", "1", imod_path, mrc_path, tmp_path]
         else:
             cmd = [cmd, "-ma", "1", "-o", str(object_id), imod_path, mrc_path, tmp_path]
 
-        run(cmd)
+        run(cmd, check=True)
         with open_file(tmp_path, ext=".mrc", mode="r") as f:
             data = f["data"][:]
 
@@ -219,9 +220,9 @@ def load_points_from_imodinfo(
         shape = [b.stop - sta for b, sta in zip(bb, start)]
 
     # first round: load the point sizes and labels
-    with tempfile.NamedTemporaryFile() as f:
-        tmp_path = f.name
-        run(["imodinfo", "-p", "-f", tmp_path, imod_path])
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "sizes.txt")
+        run(["imodinfo", "-p", "-f", tmp_path, imod_path], check=True)
 
         label_id = None
         label_name = None
@@ -255,9 +256,9 @@ def load_points_from_imodinfo(
     label_names = {lid: label_name for lid, label_name in label_names.items() if lid in labels}
 
     in_bounds = []
-    with tempfile.NamedTemporaryFile() as f:
-        tmp_path = f.name
-        run(["imodinfo", "-vv", "-f", tmp_path, imod_path])
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "points.txt")
+        run(["imodinfo", "-vv", "-f", tmp_path, imod_path], check=True)
 
         label_id = None
         with open(tmp_path) as f:

@@ -79,24 +79,18 @@ def write_segmentation_to_imod(
         origin = f.header.origin
 
     # Write the input for imodauto to a temporary mrc file.
-    with tempfile.NamedTemporaryFile(suffix=".mrc") as f:
-        tmp_path = f.name
-
-        mrcfile.new(tmp_path, data=segmentation, overwrite=True)
-        # Write the voxel_size and origin infomration.
-        with mrcfile.open(tmp_path, mode="r+") as f:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "segmentation.mrc")
+        with mrcfile.new(tmp_path, data=segmentation) as f:
             f.voxel_size = voxel_size
-
             f.header.nxstart = nx
             f.header.nystart = ny
             f.header.nzstart = nz
-            f.header.origin = (0.0, 0.0, 0.0) * 3 if origin is None else origin
-
-            f.update_header_from_data()
+            f.header.origin = origin
 
         # Run the command.
         cmd_list = [cmd, "-E", "1", "-u", tmp_path, output_path]
-        run(cmd_list)
+        run(cmd_list, check=True)
 
 
 def convert_segmentation_to_spheres(
@@ -210,8 +204,8 @@ def write_points_to_imod(
     if not is_3d and coordinates.shape[1] != 2:
         raise ValueError("Coordinates must have shape (N, 2) for 2D or (N, 3) for 3D.")
 
-    with tempfile.NamedTemporaryFile() as tmp_file:
-        fname = tmp_file.name
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        fname = os.path.join(tmp_dir, "points.txt")
         with open(fname, "w") as f:
             for coord, radius in zip(coordinates, radii):
                 if radius < min_radius:
@@ -237,7 +231,7 @@ def write_points_to_imod(
             r, g, b = [str(co) for co in color]
             cmd += ["-co", f"{r} {g} {b}"]
 
-        run(cmd)
+        run(cmd, check=True)
 
 
 def write_segmentation_to_imod_as_points(
