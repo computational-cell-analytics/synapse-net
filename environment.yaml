@@ -8,7 +8,7 @@ dependencies:
     - kornia
     - napari >=0.7.0
     - pip
-    - pyqt
+    - pyside6 >=6.7
     - python-elf >=0.9.0
     - pytorch
     - tensorboard
