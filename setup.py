@@ -32,7 +32,7 @@ setup(
     extras_require={
         # Dependencies for the napari plugin GUI. Install with `pip install synapse_net[napari]`.
         "napari": [
-            "napari>=0.7.0",
+            "napari>=0.10.0",
             "pyside6>=6.7",
             "qtpy",
             "superqt",
